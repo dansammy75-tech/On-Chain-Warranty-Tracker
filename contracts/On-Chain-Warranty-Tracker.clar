@@ -5,6 +5,10 @@
 (define-constant ERR-INVALID-PERIOD (err u104))
 (define-constant ERR-INVALID-OWNER (err u105))
 
+(define-constant ERR-RATING-EXISTS (err u106))
+(define-constant ERR-INVALID-RATING (err u107))
+(define-constant ERR-NO-CLAIM-MADE (err u108))
+
 (define-data-var warranty-counter uint u0)
 
 (define-map warranties
@@ -207,4 +211,90 @@
 
 (define-read-only (has-user-warranty (owner principal) (warranty-id uint))
   (is-some (map-get? user-warranties { owner: owner, warranty-id: warranty-id }))
+)
+
+
+
+(define-map warranty-ratings
+  { warranty-id: uint, reviewer: principal }
+  {
+    rating: uint,
+    review: (string-ascii 300),
+    submitted-at: uint
+  }
+)
+
+(define-map product-ratings
+  { brand: (string-ascii 50), model: (string-ascii 50) }
+  {
+    total-rating: uint,
+    review-count: uint,
+    average-rating: uint
+  }
+)
+
+(define-map warranty-claims
+  { warranty-id: uint, claimant: principal }
+  { claim-made: bool }
+)
+
+(define-public (submit-rating (warranty-id uint) (rating uint) (review (string-ascii 300)))
+  (let 
+    (
+      (warranty-data (unwrap! (map-get? warranties { warranty-id: warranty-id }) ERR-WARRANTY-NOT-FOUND))
+      (owner (get owner warranty-data))
+      (brand (get brand warranty-data))
+      (model (get model warranty-data))
+      (rating-key { warranty-id: warranty-id, reviewer: tx-sender })
+      (product-key { brand: brand, model: model })
+      (current-product-rating (default-to { total-rating: u0, review-count: u0, average-rating: u0 } 
+                                (map-get? product-ratings product-key)))
+    )
+    (asserts! (is-eq tx-sender owner) ERR-UNAUTHORIZED)
+    (asserts! (and (>= rating u1) (<= rating u5)) ERR-INVALID-RATING)
+    (asserts! (is-none (map-get? warranty-ratings rating-key)) ERR-RATING-EXISTS)
+    (asserts! (is-some (map-get? warranty-claims { warranty-id: warranty-id, claimant: tx-sender })) ERR-NO-CLAIM-MADE)
+    
+    (map-set warranty-ratings rating-key
+      {
+        rating: rating,
+        review: review,
+        submitted-at: stacks-block-height
+      }
+    )
+    
+    (let 
+      (
+        (new-total (+ (get total-rating current-product-rating) rating))
+        (new-count (+ (get review-count current-product-rating) u1))
+        (new-average (/ new-total new-count))
+      )
+      (map-set product-ratings product-key
+        {
+          total-rating: new-total,
+          review-count: new-count,
+          average-rating: new-average
+        }
+      )
+    )
+    
+    (print {
+      event: "rating-submitted",
+      warranty-id: warranty-id,
+      reviewer: tx-sender,
+      rating: rating,
+      brand: brand,
+      model: model
+    })
+    
+    (ok true)
+  )
+)
+
+(define-read-only (get-warranty-rating (warranty-id uint) (reviewer principal))
+  (map-get? warranty-ratings { warranty-id: warranty-id, reviewer: reviewer })
+)
+
+(define-read-only (get-product-rating (brand (string-ascii 50)) (model (string-ascii 50)))
+  (map-get? product-ratings { brand: brand, model: model })
 )
