@@ -9,6 +9,11 @@
 (define-constant ERR-INVALID-RATING (err u107))
 (define-constant ERR-NO-CLAIM-MADE (err u108))
 
+(define-constant ERR-EXTENSION-NOT-FOUND (err u109))
+(define-constant ERR-EXTENSION-EXISTS (err u110))
+(define-constant ERR-INSUFFICIENT-PAYMENT (err u111))
+(define-constant ERR-EXTENSION-UNAVAILABLE (err u112))
+
 (define-data-var warranty-counter uint u0)
 
 (define-map warranties
@@ -297,4 +302,114 @@
 
 (define-read-only (get-product-rating (brand (string-ascii 50)) (model (string-ascii 50)))
   (map-get? product-ratings { brand: brand, model: model })
+)
+
+(define-map extension-packages
+  { manufacturer: principal, package-id: uint }
+  {
+    brand: (string-ascii 50),
+    model: (string-ascii 50),
+    extension-blocks: uint,
+    price-ustx: uint,
+    is-available: bool
+  }
+)
+
+(define-map manufacturer-package-counter
+  { manufacturer: principal }
+  { count: uint }
+)
+
+(define-map active-extensions
+  { warranty-id: uint }
+  {
+    extensions-purchased: uint,
+    total-blocks-extended: uint
+  }
+)
+
+(define-public (create-extension-package
+  (brand (string-ascii 50))
+  (model (string-ascii 50))
+  (extension-blocks uint)
+  (price-ustx uint))
+  (let
+    (
+      (current-count (default-to u0 (get count (map-get? manufacturer-package-counter { manufacturer: tx-sender }))))
+      (package-id (+ current-count u1))
+    )
+    (asserts! (> extension-blocks u0) ERR-INVALID-PERIOD)
+    (asserts! (> price-ustx u0) ERR-INSUFFICIENT-PAYMENT)
+    
+    (map-set extension-packages
+      { manufacturer: tx-sender, package-id: package-id }
+      {
+        brand: brand,
+        model: model,
+        extension-blocks: extension-blocks,
+        price-ustx: price-ustx,
+        is-available: true
+      }
+    )
+    
+    (map-set manufacturer-package-counter
+      { manufacturer: tx-sender }
+      { count: package-id }
+    )
+    
+    (ok package-id)
+  )
+)
+
+(define-public (purchase-extension (warranty-id uint) (manufacturer principal) (package-id uint))
+  (let
+    (
+      (warranty-data (unwrap! (map-get? warranties { warranty-id: warranty-id }) ERR-WARRANTY-NOT-FOUND))
+      (extension-pkg (unwrap! (map-get? extension-packages { manufacturer: manufacturer, package-id: package-id }) ERR-EXTENSION-NOT-FOUND))
+      (current-extensions (default-to { extensions-purchased: u0, total-blocks-extended: u0 } 
+                            (map-get? active-extensions { warranty-id: warranty-id })))
+    )
+    (asserts! (is-eq tx-sender (get owner warranty-data)) ERR-UNAUTHORIZED)
+    (asserts! (get is-available extension-pkg) ERR-EXTENSION-UNAVAILABLE)
+    (asserts! (and (is-eq (get brand warranty-data) (get brand extension-pkg))
+                   (is-eq (get model warranty-data) (get model extension-pkg))) ERR-INVALID-OWNER)
+    
+    (try! (stx-transfer? (get price-ustx extension-pkg) tx-sender manufacturer))
+    
+    (map-set warranties
+      { warranty-id: warranty-id }
+      (merge warranty-data {
+        warranty-end-block: (+ (get warranty-end-block warranty-data) (get extension-blocks extension-pkg)),
+        warranty-period-blocks: (+ (get warranty-period-blocks warranty-data) (get extension-blocks extension-pkg))
+      })
+    )
+    
+    (map-set active-extensions
+      { warranty-id: warranty-id }
+      {
+        extensions-purchased: (+ (get extensions-purchased current-extensions) u1),
+        total-blocks-extended: (+ (get total-blocks-extended current-extensions) (get extension-blocks extension-pkg))
+      }
+    )
+    
+    (print {
+      event: "extension-purchased",
+      warranty-id: warranty-id,
+      buyer: tx-sender,
+      manufacturer: manufacturer,
+      package-id: package-id,
+      blocks-extended: (get extension-blocks extension-pkg),
+      price-paid: (get price-ustx extension-pkg)
+    })
+    
+    (ok true)
+  )
+)
+
+(define-read-only (get-extension-package (manufacturer principal) (package-id uint))
+  (map-get? extension-packages { manufacturer: manufacturer, package-id: package-id })
+)
+
+(define-read-only (get-warranty-extensions (warranty-id uint))
+  (map-get? active-extensions { warranty-id: warranty-id })
 )
