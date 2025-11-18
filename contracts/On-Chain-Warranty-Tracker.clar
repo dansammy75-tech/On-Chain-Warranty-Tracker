@@ -14,6 +14,9 @@
 (define-constant ERR-INSUFFICIENT-PAYMENT (err u111))
 (define-constant ERR-EXTENSION-UNAVAILABLE (err u112))
 
+(define-constant ERR-TRANSFER-LIMIT-REACHED (err u113))
+(define-constant ERR-NO-HISTORY (err u114))
+
 (define-data-var warranty-counter uint u0)
 
 (define-map warranties
@@ -412,4 +415,70 @@
 
 (define-read-only (get-warranty-extensions (warranty-id uint))
   (map-get? active-extensions { warranty-id: warranty-id })
+)
+
+(define-map warranty-transfer-history
+  { warranty-id: uint, transfer-index: uint }
+  {
+    from-owner: principal,
+    to-owner: principal,
+    transfer-block: uint,
+    transfer-reason: (optional (string-ascii 200)),
+    initiated-by: principal
+  }
+)
+
+(define-map warranty-history-counter
+  { warranty-id: uint }
+  { count: uint }
+)
+
+(define-private (record-transfer-history
+  (warranty-id uint)
+  (from-owner principal)
+  (to-owner principal)
+  (reason (optional (string-ascii 200))))
+  (let
+    (
+      (current-count (default-to u0 (get count (map-get? warranty-history-counter { warranty-id: warranty-id }))))
+      (new-index (+ current-count u1))
+    )
+    (map-set warranty-transfer-history
+      { warranty-id: warranty-id, transfer-index: new-index }
+      {
+        from-owner: from-owner,
+        to-owner: to-owner,
+        transfer-block: stacks-block-height,
+        transfer-reason: reason,
+        initiated-by: tx-sender
+      }
+    )
+    (map-set warranty-history-counter
+      { warranty-id: warranty-id }
+      { count: new-index }
+    )
+    (ok new-index)
+  )
+)
+
+(define-read-only (get-transfer-history (warranty-id uint) (transfer-index uint))
+  (map-get? warranty-transfer-history { warranty-id: warranty-id, transfer-index: transfer-index })
+)
+
+(define-read-only (get-transfer-count (warranty-id uint))
+  (default-to u0 (get count (map-get? warranty-history-counter { warranty-id: warranty-id })))
+)
+
+(define-read-only (get-full-provenance (warranty-id uint))
+  (let
+    (
+      (total-transfers (get-transfer-count warranty-id))
+    )
+    (ok {
+      warranty-id: warranty-id,
+      total-transfers: total-transfers,
+      first-transfer: (map-get? warranty-transfer-history { warranty-id: warranty-id, transfer-index: u1 }),
+      latest-transfer: (map-get? warranty-transfer-history { warranty-id: warranty-id, transfer-index: total-transfers })
+    })
+  )
 )
